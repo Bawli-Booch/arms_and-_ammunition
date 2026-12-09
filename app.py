@@ -1,5 +1,5 @@
 from __future__ import annotations
-import hashlib, hmac, io
+import hashlib, hmac, io, json
 from pathlib import Path
 import pandas as pd
 import streamlit as st
@@ -11,29 +11,67 @@ DATA_PATH = APP_DIR / "data" / "demo_data.xlsx"
 st.set_page_config(page_title="Arms Monitoring | Demo", page_icon="🛡️", layout="wide")
 
 # ---------------- Authentication ----------------
-def verify_password(password: str, stored: str) -> bool:
-    """Stored format: pbkdf2_sha256$iterations$salt_hex$digest_hex"""
+def verify_password(password: str, user_record: dict) -> bool:
+    """District-user demo passwords are literal values in this file.
+    Admin passwords are PBKDF2 hashes in district_admins.json.
+    """
+    plain = user_record.get("password")
+    if plain is not None:
+        return hmac.compare_digest(str(password), str(plain))
+    stored = str(user_record.get("password_hash", ""))
     try:
-        algo, iterations, salt_hex, digest_hex = stored.split("$")
+        algo, rounds, salt_hex, digest_hex = stored.split("$")
         if algo != "pbkdf2_sha256":
             return False
-        actual = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt_hex), int(iterations)).hex()
+        actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt_hex), int(rounds)).hex()
         return hmac.compare_digest(actual, digest_hex)
     except Exception:
         return False
 
 
-def get_users():
+# DISTRICT USERS: edit these demo accounts directly in app.py.
+# Passwords are intentionally simple for the synthetic demo ONLY.
+# NEVER use plaintext passwords or admin123 in a real deployment.
+DISTRICT_USERS = [
+    {
+        "username": "demo_user", "password": "admin123",
+        "district_id": "SHAHJAHANPUR-DEMO", "district_name": "Shahjahanpur (Demo)",
+        "type": "district_user", "active": True,
+        "permissions": ["view_dashboard", "search_arms", "view_sales", "verify_sales"],
+    },
+    {
+        "username": "demo_other_district", "password": "admin123",
+        "district_id": "OTHER-DISTRICT-EMPTY", "district_name": "Other District (Empty Demo)",
+        "type": "district_user", "active": True,
+        "permissions": ["view_dashboard", "search_arms", "view_sales"],
+    },
+]
+
+
+def get_admin_users():
+    """Load district-admin accounts from a separate JSON file committed with demo code."""
+    admin_file = APP_DIR / "district_admins.json"
     try:
-        return list(st.secrets["users"])
-    except Exception:
+        records = json.loads(admin_file.read_text(encoding="utf-8"))
+        if not isinstance(records, list):
+            return []
+        return [{
+            **record,
+            "type": "district_admin",
+            "permissions": ["view_dashboard", "search_arms", "view_sales", "verify_sales", "demo_admin"],
+        } for record in records if isinstance(record, dict)]
+    except (OSError, json.JSONDecodeError):
         return []
+
+
+def get_users():
+    return list(DISTRICT_USERS) + get_admin_users()
 
 
 def login_screen():
     st.title("🛡️ Arms Monitoring App")
     st.caption("DEMO ENVIRONMENT · Synthetic data only · Not for operational decisions")
-    st.info("Sign in with the demo credentials configured by the deployment owner.")
+    st.info("Demo district-admin accounts are loaded from district_admins.json. District-user accounts (username, password, district and type) are configured in app.py. Demo district-user password: admin123.")
     with st.form("login_form"):
         username = st.text_input("Username")
         password = st.text_input("Password", type="password")
@@ -41,12 +79,12 @@ def login_screen():
     if submitted:
         users = get_users()
         match = next((u for u in users if str(u.get("username", "")) == username and bool(u.get("active", True))), None)
-        if match and verify_password(password, str(match.get("password_hash", ""))):
+        if match and verify_password(password, match):
             st.session_state["auth"] = {
                 "username": str(match["username"]),
                 "district_id": str(match["district_id"]),
                 "district_name": str(match.get("district_name", match["district_id"])),
-                "role": str(match.get("role", "district_user")),
+                "role": str(match.get("type", match.get("role", "district_user"))),
                 "permissions": list(match.get("permissions", [])),
             }
             st.rerun()

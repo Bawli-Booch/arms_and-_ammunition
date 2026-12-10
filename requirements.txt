@@ -4,3 +4,6 @@ openpyxl==3.1.5
 plotly==6.0.0
 psycopg[binary]>=3.2,<4
 python-dotenv
+fastapi
+uvicorn[standard]
+requests
